@@ -80,10 +80,10 @@ class TestCreateMasterDataExport(SimpleTestCase):
         result = self.execute_export()
 
         # 17 master data queries must be executed
-        self.assertEqual(self.mock_cursor.execute.call_count, 17)
+        self.assertEqual(self.mock_cursor.execute.call_count, 18)
 
         # Results must be fetched for each query
-        self.assertEqual(self.mock_dictfetchall.call_count, 17)
+        self.assertEqual(self.mock_dictfetchall.call_count, 18)
 
         # Results must be stored in cache
         self.mock_cache.set.assert_called_once()
@@ -111,6 +111,7 @@ class TestCreateMasterDataExport(SimpleTestCase):
                 "genders",
                 "programs",
                 "cheques",
+                "ModuleConfiguration"
             ]
         })
         self.assertEqual(args.kwargs["timeout"], 300)
