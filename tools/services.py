@@ -48,7 +48,9 @@ from xml.etree import ElementTree
 import openpyxl
 from openpyxl.styles import Font
 from io import BytesIO
- 
+from django.core.cache import caches
+cache = caches["default"]
+
 logger = logging.getLogger(__name__)
 
 # It's not great to convert decimals to float but keeping it in string would
@@ -949,59 +951,74 @@ def upload_health_facilities(user, xml, strategy=STRATEGY_INSERT, dry_run=False)
 
 
 def create_master_data_export(user):
-    queries = {
-        "confirmationTypes": """SELECT "ConfirmationTypeCode", "ConfirmationType", "SortOrder", "AltLanguage" FROM "tblConfirmationTypes";""",
-        "controls": """SELECT "FieldName", "Adjustibility" FROM "tblControls";""",
-        "education": """SELECT "EducationId", "Education", "SortOrder", "AltLanguage" FROM "tblEducations";""",
-        # and not educations
-        "familyTypes": """SELECT "FamilyTypeCode", "FamilyType", "SortOrder", "AltLanguage" FROM "tblFamilyTypes";""",
-        "hf": """SELECT "HfID", "HFCode", "HFName", "LocationId", "HFLevel" FROM "tblHF" WHERE "ValidityTo" IS NULL;""",
-        "identificationTypes": """SELECT "IdentificationCode", "IdentificationTypes", "SortOrder", "AltLanguage" FROM "tblIdentificationTypes";""",
-        "languages": """SELECT "LanguageCode", "LanguageName", "SortOrder" FROM "tblLanguages";""",
-        "locations": """SELECT "LocationId", "LocationCode", "LocationName", "ParentLocationId", "LocationType" FROM "tblLocations" WHERE "ValidityTo" IS NULL AND NOT("LocationName"='Funding' OR "LocationCode"='FR' OR "LocationCode"='FD' OR "LocationCode"='FW' OR "LocationCode"='FV')""",
-        "officers": """SELECT "OfficerID", "OfficerUUID", "Code", "LastName", "OtherNames", "Phone", "LocationId", "OfficerIDSubst", TO_CHAR("WorksTo", 'yyyy-MM-dd') worksTo FROM "tblOfficer" WHERE "ValidityTo" IS NULL;"""
-        if connection.vendor == "postgresql" else
-        """SELECT "OfficerID", "OfficerUUID", "Code", "LastName", "OtherNames", "Phone", "LocationId", "OfficerIDSubst", FORMAT("WorksTo", 'yyyy-MM-dd') worksTo FROM "tblOfficer" WHERE "ValidityTo" IS NULL;""",
-        "payers": """SELECT "PayerID", "PayerName", "LocationId" FROM "tblPayer" WHERE "ValidityTo" IS NULL;""",
-        "products": """SELECT "ProdID", "ProductCode", "ProductName", "LocationId", "InsurancePeriod",
-            TO_CHAR("DateFrom", 'yyyy-MM-dd')dateFrom, TO_CHAR("DateTo", 'yyyy-MM-dd')dateTo, "ConversionProdID",
-            "LumpSum", "MemberCount", "PremiumAdult", "PremiumChild", "RegistrationLumpSum", "RegistrationFee",
-            "GeneralAssemblyLumpSum", "GeneralAssemblyFee", "StartCycle1", "StartCycle2", "StartCycle3",
-            "StartCycle4", "GracePeriodRenewal", "MaxInstallments", "WaitingPeriod", "Threshold",
-            "RenewalDiscountPerc", "RenewalDiscountPeriod", "AdministrationPeriod", "EnrolmentDiscountPerc",
-            "EnrolmentDiscountPeriod", "GracePeriod", "program", "Min Age" AS minAge, "Max Age" AS maxAge
-        FROM "tblProduct" WHERE "ValidityTo" IS NULL"""
-        if connection.vendor == "postgresql" else
-        """SELECT "ProdID", "ProductCode", "ProductName", "LocationId", "InsurancePeriod",
-            FORMAT("DateFrom", 'yyyy-MM-dd')dateFrom, FORMAT("DateTo", 'yyyy-MM-dd')dateTo, "ConversionProdID"
-            , "LumpSum", "MemberCount", "PremiumAdult", "PremiumChild", "RegistrationLumpSum", "RegistrationFee",
-            "GeneralAssemblyLumpSum", "GeneralAssemblyFee", "StartCycle1", "StartCycle2", "StartCycle3",
-            "StartCycle4", "GracePeriodRenewal", "MaxInstallments", "WaitingPeriod", "Threshold",
-            "RenewalDiscountPerc", "RenewalDiscountPeriod", "AdministrationPeriod", "EnrolmentDiscountPerc",
-            "EnrolmentDiscountPeriod", "GracePeriod", "Program", "Min Age" AS minAge, "Max Age" AS maxAge
-        FROM "tblProduct" WHERE "ValidityTo" IS NULL""",
-        "professions": """SELECT "ProfessionId", "Profession", "SortOrder", "AltLanguage" FROM "tblProfessions";""",
-        "relations": """SELECT "RelationId", "Relation", "SortOrder", "AltLanguage" FROM "tblRelations";""",
-        "phoneDefaults": """SELECT "RuleName", "RuleValue" FROM "tblIMISDefaultsPhone";""",
-        "genders": """SELECT "Code", "Gender", "AltLanguage", "SortOrder" FROM "tblGender";""",
-        "programs": """SELECT "idProgram", "programCode", "Name", TO_CHAR("validityDateFrom", 'yyyy-MM-dd')validityDateFrom, TO_CHAR("validityDateTo", 'yyyy-MM-dd')validityDateTo FROM "tblProgram" WHERE "validityDateTo" IS NULL;"""
-        if connection.vendor == "postgresql" else
-        """SELECT "idProgram", "programCode", "Name", FORMAT("validityDateFrom", 'yyyy-MM-dd')validityDateFrom, FORMAT("validityDateTo", 'yyyy-MM-dd')validityDateTo FROM "tblProgram" WHERE "validityDateTo" IS NULL;""",
-        "cheques": """SELECT "idChequeImportLine", "chequeImportLineCode", TO_CHAR("chequeImportLineDate", 'yyyy-MM-dd') chequeImportLineDate, "chequeImportLineStatus" FROM "tblChequeSanteImportLine";"""
-        if connection.vendor == "postgresql" else
-        """SELECT "idChequeImportLine", "chequeImportLineCode", FORMAT("chequeImportLineDate", 'yyyy-MM-dd') chequeImportLineDate, "chequeImportLineStatus" FROM "tblChequeSanteImportLine";""",
-        "ModuleConfiguration": """SELECT "id"::text, "module", "version", "config", TO_CHAR("is_disabled_until", 'yyyy-MM-dd')is_disabled_until, "is_exposed", "layer" FROM "core_ModuleConfiguration" WHERE "layer"='fe' AND "is_exposed" is true;"""
-        if connection.vendor == "postgresql" else
-        """SELECT CAST("id" AS VARCHAR(36)), "module", "version", "config", FORMAT("is_disabled_until", 'yyyy-MM-dd')is_disabled_until, "is_exposed", "layer" FROM "core_ModuleConfiguration" WHERE "layer"='fe' AND "is_exposed" = 'true'""",
-    }
+    cache_key = "master_data_export"
+    results = cache.get(cache_key)
 
-    results = {}
+    if results is not None:
+        logger.info("Master data export cache hit")
+    else:
+        logger.info("Getting master data export from database")
 
-    with connection.cursor() as cursor:
-        for key, query in queries.items():
-            cursor.execute(query)
-            results[key] = dictfetchall(cursor)
+        queries = {
+            "confirmationTypes": """SELECT "ConfirmationTypeCode", "ConfirmationType", "SortOrder", "AltLanguage" FROM "tblConfirmationTypes";""",
+            "controls": """SELECT "FieldName", "Adjustibility" FROM "tblControls";""",
+            "education": """SELECT "EducationId", "Education", "SortOrder", "AltLanguage" FROM "tblEducations";""",
+            # and not educations
+            "familyTypes": """SELECT "FamilyTypeCode", "FamilyType", "SortOrder", "AltLanguage" FROM "tblFamilyTypes";""",
+            "hf": """SELECT "HfID", "HFCode", "HFName", "LocationId", "HFLevel" FROM "tblHF" WHERE "ValidityTo" IS NULL;""",
+            "identificationTypes": """SELECT "IdentificationCode", "IdentificationTypes", "SortOrder", "AltLanguage" FROM "tblIdentificationTypes";""",
+            "languages": """SELECT "LanguageCode", "LanguageName", "SortOrder" FROM "tblLanguages";""",
+            "locations": """SELECT "LocationId", "LocationCode", "LocationName", "ParentLocationId", "LocationType" FROM "tblLocations" WHERE "ValidityTo" IS NULL AND NOT("LocationName"='Funding' OR "LocationCode"='FR' OR "LocationCode"='FD' OR "LocationCode"='FW' OR "LocationCode"='FV')""",
+            "officers": """SELECT "OfficerID", "OfficerUUID", "Code", "LastName", "OtherNames", "Phone", "LocationId", "OfficerIDSubst", TO_CHAR("WorksTo", 'yyyy-MM-dd') worksTo FROM "tblOfficer" WHERE "ValidityTo" IS NULL;"""
+            if connection.vendor == "postgresql" else
+            """SELECT "OfficerID", "OfficerUUID", "Code", "LastName", "OtherNames", "Phone", "LocationId", "OfficerIDSubst", FORMAT("WorksTo", 'yyyy-MM-dd') worksTo FROM "tblOfficer" WHERE "ValidityTo" IS NULL;""",
+            "payers": """SELECT "PayerID", "PayerName", "LocationId" FROM "tblPayer" WHERE "ValidityTo" IS NULL;""",
+            "products": """SELECT "ProdID", "ProductCode", "ProductName", "LocationId", "InsurancePeriod",
+                TO_CHAR("DateFrom", 'yyyy-MM-dd')dateFrom, TO_CHAR("DateTo", 'yyyy-MM-dd')dateTo, "ConversionProdID",
+                "LumpSum", "MemberCount", "PremiumAdult", "PremiumChild", "RegistrationLumpSum", "RegistrationFee",
+                "GeneralAssemblyLumpSum", "GeneralAssemblyFee", "StartCycle1", "StartCycle2", "StartCycle3",
+                "StartCycle4", "GracePeriodRenewal", "MaxInstallments", "WaitingPeriod", "Threshold",
+                "RenewalDiscountPerc", "RenewalDiscountPeriod", "AdministrationPeriod", "EnrolmentDiscountPerc",
+                "EnrolmentDiscountPeriod", "GracePeriod", "program", "Min Age" AS minAge, "Max Age" AS maxAge
+            FROM "tblProduct" WHERE "ValidityTo" IS NULL"""
+            if connection.vendor == "postgresql" else
+            """SELECT "ProdID", "ProductCode", "ProductName", "LocationId", "InsurancePeriod",
+                FORMAT("DateFrom", 'yyyy-MM-dd')dateFrom, FORMAT("DateTo", 'yyyy-MM-dd')dateTo, "ConversionProdID"
+                , "LumpSum", "MemberCount", "PremiumAdult", "PremiumChild", "RegistrationLumpSum", "RegistrationFee",
+                "GeneralAssemblyLumpSum", "GeneralAssemblyFee", "StartCycle1", "StartCycle2", "StartCycle3",
+                "StartCycle4", "GracePeriodRenewal", "MaxInstallments", "WaitingPeriod", "Threshold",
+                "RenewalDiscountPerc", "RenewalDiscountPeriod", "AdministrationPeriod", "EnrolmentDiscountPerc",
+                "EnrolmentDiscountPeriod", "GracePeriod", "Program", "Min Age" AS minAge, "Max Age" AS maxAge
+            FROM "tblProduct" WHERE "ValidityTo" IS NULL""",
+            "professions": """SELECT "ProfessionId", "Profession", "SortOrder", "AltLanguage" FROM "tblProfessions";""",
+            "relations": """SELECT "RelationId", "Relation", "SortOrder", "AltLanguage" FROM "tblRelations";""",
+            "phoneDefaults": """SELECT "RuleName", "RuleValue" FROM "tblIMISDefaultsPhone";""",
+            "genders": """SELECT "Code", "Gender", "AltLanguage", "SortOrder" FROM "tblGender";""",
+            "programs": """SELECT "idProgram", "programCode", "Name", TO_CHAR("validityDateFrom", 'yyyy-MM-dd')validityDateFrom, TO_CHAR("validityDateTo", 'yyyy-MM-dd')validityDateTo FROM "tblProgram" WHERE "validityDateTo" IS NULL;"""
+            if connection.vendor == "postgresql" else
+            """SELECT "idProgram", "programCode", "Name", FORMAT("validityDateFrom", 'yyyy-MM-dd')validityDateFrom, FORMAT("validityDateTo", 'yyyy-MM-dd')validityDateTo FROM "tblProgram" WHERE "validityDateTo" IS NULL;""",
+            "cheques": """SELECT "idChequeImportLine", "chequeImportLineCode", TO_CHAR("chequeImportLineDate", 'yyyy-MM-dd') chequeImportLineDate, "chequeImportLineStatus" FROM "tblChequeSanteImportLine";"""
+            if connection.vendor == "postgresql" else
+            """SELECT "idChequeImportLine", "chequeImportLineCode", FORMAT("chequeImportLineDate", 'yyyy-MM-dd') chequeImportLineDate, "chequeImportLineStatus" FROM "tblChequeSanteImportLine";""",
+            "ModuleConfiguration": """SELECT "id"::text, "module", "version", "config", TO_CHAR("is_disabled_until", 'yyyy-MM-dd')is_disabled_until, "is_exposed", "layer" FROM "core_ModuleConfiguration" WHERE "layer"='fe' AND "is_exposed" is true;"""
+            if connection.vendor == "postgresql" else
+            """SELECT CAST("id" AS VARCHAR(36)), "module", "version", "config", FORMAT("is_disabled_until", 'yyyy-MM-dd')is_disabled_until, "is_exposed", "layer" FROM "core_ModuleConfiguration" WHERE "layer"='fe' AND "is_exposed" = 'true'""",
+        }
 
+        results = {}
+
+        with connection.cursor() as cursor:
+            for key, query in queries.items():
+                cursor.execute(query)
+                results[key] = dictfetchall(cursor)
+
+        # Cache les données récupérées
+        cache.set(
+            cache_key,
+            results,
+            timeout=settings.CACHE_OBJECT_TTL
+        )
+    # Génération du fichier ZIP
     with tempfile.TemporaryDirectory() as tmp_dir_name:
         master_data_file_path = os.path.join(tmp_dir_name, "MasterData.txt")
         with open(master_data_file_path, "w") as file:
